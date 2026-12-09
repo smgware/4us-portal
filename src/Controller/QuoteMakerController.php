@@ -10,6 +10,7 @@ use App\Repository\PartnerRepository;
 use App\Repository\ProjectRepository;
 use App\Repository\QuoteMakerQuoteRepository;
 use App\Repository\QuoteMakerRepository;
+use App\Service\QuoteMakerMachineData;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Symfony\Component\HttpFoundation\Request;
@@ -47,7 +48,9 @@ class QuoteMakerController extends BaseController
         ['field_title' => 'Évjárat', 'field_code' => 'evjarat', 'field_calculated' => false, 'field_unit' => 'év', 'field_type' => 'text'],
         ['field_title' => 'Horogmagasság', 'field_code' => 'horogmagassag', 'field_calculated' => false, 'field_unit' => 'm', 'field_type' => 'text'],
         ['field_title' => 'Gémkinyúlás', 'field_code' => 'gemkinyulas', 'field_calculated' => false, 'field_unit' => 'm', 'field_type' => 'text'],
-        ['field_title' => 'Max. teherbírás', 'field_code' => 'max_teherbiras', 'field_calculated' => false, 'field_unit' => '', 'field_type' => 'text'],
+        ['field_title' => 'Max. teherbírás', 'field_code' => 'max_teherbiras', 'field_calculated' => false, 'field_unit' => 't', 'field_type' => 'text'],
+        ['field_title' => 'Max. teherbírás gémkinyúlása', 'field_code' => 'max_teherbiras_kinyulas', 'field_calculated' => false, 'field_unit' => 'm', 'field_type' => 'text'],
+        ['field_title' => 'Gémvégi teherbírás', 'field_code' => 'gemvegi_teherbiras', 'field_calculated' => false, 'field_unit' => 't', 'field_type' => 'text'],
         ['field_title' => 'Telepítési szint', 'field_code' => 'telepitesi_szint', 'field_calculated' => false, 'field_unit' => '', 'field_type' => 'text'],
         ['field_title' => 'Telepítési mód', 'field_code' => 'telepitesi_mod', 'field_calculated' => false, 'field_unit' => '', 'field_type' => 'text'],
         ['field_title' => 'Elektromos csatlakozás', 'field_code' => 'elektromos_csatlakozas', 'field_calculated' => false, 'field_unit' => '', 'field_type' => 'text'],
@@ -243,7 +246,7 @@ class QuoteMakerController extends BaseController
         }
 
         $search = mb_substr(trim((string) ($filters['search'] ?? '')), 0, 100);
-        $items = array_map(static function (array $record): array {
+        $items = array_map(static function (array $record) use ($machineRepository): array {
             $data = is_array($record['data'] ?? null) ? $record['data'] : [];
             $title = trim((string) ($record['title'] ?? ''));
             if ($title === '') {
@@ -257,7 +260,13 @@ class QuoteMakerController extends BaseController
                 'label' => $title,
                 'meta' => implode(' · ', array_filter([trim((string) ($record['code'] ?? '')), trim((string) ($data['tipus'] ?? '')), trim((string) ($data['evjarat'] ?? ''))])),
                 'selectable' => true,
-                'machine' => ['id' => (int) $record['id'], 'title' => $record['title'], 'code' => $record['code'], 'data' => $data],
+                'machine' => [
+                    'id' => (int) $record['id'],
+                    'title' => $record['title'],
+                    'code' => $record['code'],
+                    'data' => $data,
+                    'specifications' => $machineRepository->findTypeSpecifications($data),
+                ],
             ];
         }, $machineRepository->findForQuoteSelect($search, 20));
 
@@ -321,6 +330,27 @@ class QuoteMakerController extends BaseController
         $data = $this->decodeJsonObject($request->request->get('data'));
         if ($data === null) {
             return $this->response(false, ['data' => ['error' => 'A data mező nem érvényes JSON.']], 'json', Response::HTTP_BAD_REQUEST);
+        }
+
+        foreach ($this->fieldOptions as $field) {
+            $key = $field['field_code'];
+            $unit = $field['field_unit'];
+            $value = $data[$key] ?? null;
+            if ($unit === '' || $value === null) {
+                continue;
+            }
+            if (is_string($value) && trim($value) === '') {
+                $data[$key] = null;
+                continue;
+            }
+
+            $number = QuoteMakerMachineData::parseNumber($value, $unit);
+            if ($number === null) {
+                $error = sprintf('A(z) „%s” mezőbe számot adj meg (%s).', $field['field_title'], $unit);
+
+                return $this->response(false, ['data' => ['error' => $error]], 'json', Response::HTTP_BAD_REQUEST);
+            }
+            $data[$key] = $number;
         }
 
         $isNew = !$machine;
@@ -470,14 +500,21 @@ class QuoteMakerController extends BaseController
                     break;
                 }
             }
-            if ((int) ($existingMachine['id'] ?? 0) === $machineId) {
-                $base = $existingMachine;
-            } else {
+            $base = $existingMachine;
+            if ($base === null || (!isset($base['specifications']) && isset($machineInput['technical_selection']))) {
                 $machineEntity = $machineRepository->find($machineId);
                 if (!$machineEntity) {
                     throw new \InvalidArgumentException(($index + 1) . '. daru nem található.');
                 }
-                $base = $this->snapshotMachine($machineEntity);
+                $base ??= $this->snapshotMachine($machineEntity);
+                $machineData = $machineEntity->getData() ?? [];
+                $specifications = $machineRepository->findTypeSpecifications($machineData);
+                if ($specifications !== null) {
+                    $base['specifications'] = $specifications;
+                    $base['data']['tipus'] = $machineData['tipus'];
+                } elseif (isset($machineInput['technical_selection'])) {
+                    throw new \InvalidArgumentException(($index + 1) . '. daru műszaki választékát nem sikerült betölteni. Válaszd ki újra a gépet.');
+                }
             }
             $machines[] = $this->calculateMachineSnapshot($base, $machineInput);
         }
@@ -521,6 +558,18 @@ class QuoteMakerController extends BaseController
         }
 
         $anchored = filter_var($input['anchored'] ?? false, FILTER_VALIDATE_BOOL);
+        $specifications = $base['specifications'] ?? null;
+        $technicalSelection = null;
+        if ($specifications !== null) {
+            $resolved = $this->resolveTechnicalSelection(
+                $specifications,
+                $input['technical_selection'] ?? $base['technical_selection'] ?? null,
+            );
+            $technicalSelection = $resolved['selection'];
+            $anchored = $technicalSelection['installation_mode'] === 'anchored';
+            $data = array_replace($data, $resolved['data'], ['tipus' => $base['data']['tipus']]);
+        }
+
         $data['kezelo_7_17'] = $this->valueOrDefault($data['kezelo_7_17'] ?? null, $this->other_costs['gepkezelo_oradija_07_17']['value']);
         $data['kezelo_17_7'] = $this->valueOrDefault($data['kezelo_17_7'] ?? null, $this->other_costs['gepkezelo_oradija_17_07']['value']);
         $data['kezelo_vasarnap_unnep'] = $this->valueOrDefault($data['kezelo_vasarnap_unnep'] ?? null, $this->other_costs['gepkezelo_oradija_vasarnap_unnepnap']['value']);
@@ -584,7 +633,63 @@ class QuoteMakerController extends BaseController
                 'mobile_crane_cost' => $this->normalNumber($mobileCraneCost),
                 'assembly_team_cost' => $assemblyCost,
             ],
+        ] + ($technicalSelection === null ? [] : ['technical_selection' => $technicalSelection, 'specifications' => $specifications]);
+    }
+
+    private function resolveTechnicalSelection(array $specifications, mixed $selection): array
+    {
+        $mode = $selection['installation_mode'] ?? null;
+        $installation = is_string($mode) ? ($specifications['installation_modes'][$mode] ?? null) : null;
+        if ($installation === null) {
+            throw new \InvalidArgumentException('Válassz a daruhoz elérhető telepítési módot.');
+        }
+
+        $hookHeight = $this->positiveMeasurement($selection['hook_height_m'] ?? null);
+        $customHeight = ($selection['custom_height'] ?? false) === true;
+        if ($hookHeight === null || (!$customHeight && !in_array($hookHeight, array_map('floatval', $installation['heights_m']), true))) {
+            throw new \InvalidArgumentException('Válassz a telepítési módhoz tartozó horogmagasságot, vagy adj meg pozitív egyedi magasságot.');
+        }
+
+        $jibLength = $this->positiveMeasurement($selection['jib_length_m'] ?? null);
+        $tipCapacity = null;
+        foreach ($specifications['jib_options'] as $option) {
+            if ((float) $option['length_m'] === $jibLength) {
+                $tipCapacity = $option['tip_capacity_t'];
+                break;
+            }
+        }
+        if ($tipCapacity === null) {
+            throw new \InvalidArgumentException('Válassz a daru típusához elérhető gémkinyúlást.');
+        }
+
+        return [
+            'selection' => [
+                'installation_mode' => $mode,
+                'hook_height_m' => $hookHeight,
+                'custom_height' => $customHeight,
+                'jib_length_m' => $jibLength,
+            ],
+            'data' => [
+                'telepitesi_mod' => $installation['label'],
+                'horogmagassag' => $hookHeight,
+                'gemkinyulas' => $jibLength,
+                'max_teherbiras' => $specifications['max_capacity_t'],
+                'gemvegi_teherbiras' => $tipCapacity,
+            ],
         ];
+    }
+
+    private function positiveMeasurement(mixed $value): ?float
+    {
+        if (is_int($value) || is_float($value)) {
+            $measurement = (float) $value;
+        } elseif (is_string($value) && preg_match('/^\d+(?:[.,]\d+)?$/D', trim($value))) {
+            $measurement = (float) str_replace(',', '.', $value);
+        } else {
+            return null;
+        }
+
+        return is_finite($measurement) && $measurement > 0 ? $measurement : null;
     }
 
     private function calculateField(array $data, string $fieldCode = ''): mixed

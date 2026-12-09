@@ -576,19 +576,32 @@ key) %} {% set value = attribute(machine.data|default({}), key)|default('') %}
                         </th>
                         {% endfor %}
                     </tr>
-                    {% set technicalRows =
-                    {'Évjárat':['evjarat',''],'Horogmagasság':['horogmagassag','m'],'Gémkinyúlás':['gemkinyulas','m'],'Maximális
-                    teherbírás':['max_teherbiras',''],'Telepítési
-                    szint':['telepitesi_szint',''],'Telepítési
-                    mód':['telepitesi_mod',''],'Elektromos
-                    csatlakozás':['elektromos_csatlakozas','']} %}{% for
-                    label,row in technicalRows %}
+                    {% set technicalRows = {
+                        'Évjárat': ['evjarat', ''],
+                        'Horogmagasság': ['horogmagassag', 'm'],
+                        'Gémkinyúlás': ['gemkinyulas', 'm'],
+                        'Gémvégi teherbírás': ['gemvegi_teherbiras', 't'],
+                        'Maximális teherbírás': ['max_teherbiras', 't'],
+                        'Telepítési szint': ['telepitesi_szint', ''],
+                        'Telepítési mód': ['telepitesi_mod', ''],
+                        'Elektromos csatlakozás': ['elektromos_csatlakozas', '']
+                    } %}
+                    {% for label, row in technicalRows %}
                     <tr>
                         <td>{{ label }}</td>
                         {% for machine in quote.machines %}
                         <td>
-                            {{ machine.anchored and row[0] == 'telepitesi_mod' ?
-                            'Ankeres' : pdf.raw_value(machine,row[0],row[1]) }}
+                            {% set value = attribute(machine.data, row[0])|default('') %}
+                            {% if machine.anchored and row[0] == 'telepitesi_mod' %}
+                                Ankeres
+                            {% elseif row[1] is not empty and value matches '/^[+-]?[0-9]+([.,][0-9]+)?$/D' %}
+                                {{ value|replace({'.': ','}) }} {{ row[1] }}
+                                {%- if row[0] == 'max_teherbiras' and not machine.technical_selection|default(null) and machine.data.max_teherbiras_kinyulas|default('') is not empty %}
+                                    / {{ machine.data.max_teherbiras_kinyulas|replace({'.': ','}) }} m-ig
+                                {% endif %}
+                            {% else %}
+                                {{ pdf.raw_value(machine, row[0], '') }}
+                            {% endif %}
                         </td>
                         {% endfor %}
                     </tr>

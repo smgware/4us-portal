@@ -7,7 +7,8 @@
             <div class="row">
                 <div class="col-8">
                     <span class="text-xs">{{ fieldOption.field_title }}</span>
-                    <input type="{{ fieldOption.field_type }}" data-name="{{ fieldOption.field_code }}" data-type="subdata" class="form-control" value="{{ itemData[fieldOption.field_code]|default('') }}">
+                    <input type="{{ fieldOption.field_type }}" data-name="{{ fieldOption.field_code }}" data-type="subdata" class="form-control"
+                           {% if fieldOption.field_unit %}inputmode="decimal"{% endif %} value="{{ itemData[fieldOption.field_code]|default('') }}">
                 </div>
                 <div class="col-4 pt-4">
                     <span class="text-xs">{{ fieldOption.field_unit }}</span>
@@ -59,6 +60,9 @@
                     dataType: 'json',
                     formData: formData,
                     target: null,
+                    function_error: function (xhr) {
+                        alerty.message(xhr.responseJSON?.data?.error || 'Hiba a mentésnél', 'error');
+                    },
                     function_success: function (result) {
                         if (result.success) {
                             alerty.message("Sikeres mentés","success");

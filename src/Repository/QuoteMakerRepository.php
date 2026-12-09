@@ -3,6 +3,7 @@
 namespace App\Repository;
 
 use App\Entity\QuoteMakerMachine;
+use App\Entity\QuoteMakerMachineType;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
@@ -88,5 +89,17 @@ class QuoteMakerRepository extends ServiceEntityRepository
         }
 
         return $qb->getQuery()->getArrayResult();
+    }
+
+    public function findTypeSpecifications(array $machineData): ?array
+    {
+        $type = $machineData['tipus'] ?? null;
+        if (!is_string($type) || !preg_match('/^(?:Terex\s+Comedil\s+)?CTT\s*(\d{2,3})\s*-\s*(\d{1,2})$/i', trim($type), $matches)) {
+            return null;
+        }
+
+        $code = 'CTT ' . $matches[1] . '-' . $matches[2];
+
+        return $this->entityManager->find(QuoteMakerMachineType::class, $code)?->getSpecifications();
     }
 }
